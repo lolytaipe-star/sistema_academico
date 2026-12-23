@@ -1,146 +1,238 @@
 import os
-from flask import Flask, redirect, render_template, request, session, url_for
+import libsql
+from flask import Flask, redirect, render_template, request, url_for
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "clave-dev-sistema-academico")
+
+DEFAULT_TURSO_URL = "libsql://sistema-academico-lolytaipe-star.aws-us-east-1.turso.io"
+DEFAULT_TURSO_TOKEN = (
+    "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9."
+    "eyJhIjoicnciLCJpYXQiOjE3OTc5ODY5NjAsImlkIjoiMDFhMmEwNWYtM2YwMS03OTBhLWI3ZjAtNDgyYjZhMDExYWU3Iiwia2lkIjoiTzRZdDAyTE5YcDRqWkhZRW9xaWRxaVhCMENiYUZzckZpV09nWUx5NWtXRSIsInJpZCI6ImNhNTZhYzE2LWQ1ZjgtNDhjNS05Mzg1LTcwMDZhMzRjZTg2ZSJ9."
+    "yRiPtQ_BbwACrtPyBGuT937x5CKhBYQTnF8rleIp9C4ZfV3zULeW6d5HwlcVIE8nKiySC0uGKEaMBaEZhWDKAQ"
+)
+
+
+def get_db():
+    url = os.environ.get("TURSO_DATABASE_URL", DEFAULT_TURSO_URL)
+    auth_token = os.environ.get("TURSO_AUTH_TOKEN", DEFAULT_TURSO_TOKEN)
+    return libsql.connect(url, auth_token=auth_token)
+
+
+def init_db():
+    conn = get_db()
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS estudiantes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                nota_medio_ciclo REAL NOT NULL,
+                nota_fin_ciclo REAL NOT NULL,
+                asistencia REAL NOT NULL,
+                promedio_ciclo REAL NOT NULL,
+                nota_recuperacion REAL,
+                promedio_recuperacion REAL,
+                estado TEXT NOT NULL,
+                mensaje TEXT NOT NULL,
+                creado_en TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def evaluar_estudiante(
-    nombre_apellido,
-    nota_medio_ciclo,
-    nota_fin_ciclo,
-    puntaje_asistencia,
-    nota_recuperacion=None,
+    medio_ciclo: float,
+    fin_ciclo: float,
+    asistencia: float,
+    recuperacion: float | None,
 ):
-    resultado = {
-        "nombre_apellido": nombre_apellido,
-        "nota_medio_ciclo": nota_medio_ciclo,
-        "nota_fin_ciclo": nota_fin_ciclo,
-        "puntaje_asistencia": puntaje_asistencia,
-        "nota_recuperacion": nota_recuperacion,
-        "promedio_ciclo": None,
-        "promedio_recuperacion": None,
-        "requiere_recuperacion": False,
-        "mensaje": "",
-        "estado": "neutral",
-    }
+    promedio_ciclo = round((medio_ciclo + fin_ciclo) / 2.0, 2)
+    promedio_recuperacion = None
 
-    if puntaje_asistencia < 75:
-        resultado["mensaje"] = "El estudiante reprueba por faltas"
-        resultado["estado"] = "reprobado"
-        return resultado
+    # Pasos 5-6: Evaluar asistencia (< 75 reprueba por faltas)
+    if asistencia < 75:
+        return (
+            promedio_ciclo,
+            None,
+            "REPROBADO",
+            "El estudiante reprueba por faltas",
+        )
 
-    promedio_ciclo = (nota_medio_ciclo + nota_fin_ciclo) / 2
-    resultado["promedio_ciclo"] = round(promedio_ciclo, 2)
-
+    # Pasos 7-9: Promedio de ciclo < 4 reprueba por notas
     if promedio_ciclo < 4:
-        resultado["mensaje"] = "El estudiante reprueba por notas"
-        resultado["estado"] = "reprobado"
-    elif promedio_ciclo >= 7:
-        resultado["mensaje"] = "El estudiante aprueba con notas de medio ciclo y fin de ciclo"
-        resultado["estado"] = "aprobado"
-    else:
-        resultado["requiere_recuperacion"] = True
-        if nota_recuperacion is None:
-            resultado["mensaje"] = "El estudiante debe dar la prueba de recuperación"
-            resultado["estado"] = "recuperacion"
-        else:
-            promedio_recuperacion = (promedio_ciclo + nota_recuperacion) / 2
-            resultado["promedio_recuperacion"] = round(promedio_recuperacion, 2)
-            if promedio_recuperacion >= 7:
-                resultado["mensaje"] = "El estudiante aprueba con el examen de recuperación"
-                resultado["estado"] = "aprobado"
-            else:
-                resultado["mensaje"] = "El estudiante reprueba por notas con el examen de recuperación"
-                resultado["estado"] = "reprobado"
+        return (
+            promedio_ciclo,
+            None,
+            "REPROBADO",
+            "El estudiante reprueba por notas",
+        )
 
-    return resultado
+    # Pasos 10-11: Promedio de ciclo >= 7 aprueba directamente
+    if promedio_ciclo >= 7:
+        return (
+            promedio_ciclo,
+            None,
+            "APROBADO",
+            "El estudiante aprueba con notas de medio ciclo y fin de ciclo",
+        )
+
+    # Pasos 12-17: Recuperación (promedio entre 4 y < 7)
+    if recuperacion is None:
+        return (
+            promedio_ciclo,
+            None,
+            "PENDIENTE",
+            "El estudiante debe dar la prueba de recuperación",
+        )
+
+    promedio_recuperacion = round((promedio_ciclo + recuperacion) / 2.0, 2)
+
+    if promedio_recuperacion >= 7:
+        return (
+            promedio_ciclo,
+            promedio_recuperacion,
+            "APROBADO",
+            "El estudiante aprueba con el examen de recuperación",
+        )
+
+    return (
+        promedio_ciclo,
+        promedio_recuperacion,
+        "REPROBADO",
+        "El estudiante reprueba por notas con el examen de recuperación",
+    )
 
 
-def obtener_estudiantes():
-    return session.get("estudiantes", [])
-
-
-def guardar_estudiantes(estudiantes):
-    session["estudiantes"] = estudiantes
-    session.modified = True
+init_db()
 
 
 @app.route("/", methods=["GET", "POST"])
 def index():
-    estudiantes = obtener_estudiantes()
-    pendiente_recuperacion = None
     error = None
 
-    form_data = {
-        "nombre_apellido": "",
-        "nota_medio_ciclo": "",
-        "nota_fin_ciclo": "",
-        "puntaje_asistencia": "",
-        "nota_recuperacion": "",
-    }
-
     if request.method == "POST":
-        accion = request.form.get("accion", "agregar")
-
-        if accion == "limpiar":
-            guardar_estudiantes([])
-            return redirect(url_for("index"))
-
-        form_data["nombre_apellido"] = request.form.get("nombre_apellido", "").strip()
-        form_data["nota_medio_ciclo"] = request.form.get("nota_medio_ciclo", "").strip()
-        form_data["nota_fin_ciclo"] = request.form.get("nota_fin_ciclo", "").strip()
-        form_data["puntaje_asistencia"] = request.form.get("puntaje_asistencia", "").strip()
-        form_data["nota_recuperacion"] = request.form.get("nota_recuperacion", "").strip()
+        nombre = (request.form.get("nombre") or "").strip()
+        medio_raw = (request.form.get("nota_medio_ciclo") or "").strip()
+        fin_raw = (request.form.get("nota_fin_ciclo") or "").strip()
+        asistencia_raw = (request.form.get("asistencia") or "").strip()
+        rec_raw = (request.form.get("nota_recuperacion") or "").strip()
 
         try:
-            if not form_data["nombre_apellido"]:
-                raise ValueError("Debe ingresar el nombre y apellido del estudiante.")
+            if not nombre:
+                raise ValueError("Ingrese el nombre y apellido del estudiante.")
 
-            nota_medio_ciclo = float(form_data["nota_medio_ciclo"])
-            nota_fin_ciclo = float(form_data["nota_fin_ciclo"])
-            puntaje_asistencia = float(form_data["puntaje_asistencia"])
-            nota_recuperacion = (
-                float(form_data["nota_recuperacion"])
-                if form_data["nota_recuperacion"] != ""
-                else None
+            nota_medio = float(medio_raw)
+            nota_fin = float(fin_raw)
+            asistencia = float(asistencia_raw)
+            nota_rec = float(rec_raw) if rec_raw != "" else None
+
+            promedio_ciclo, promedio_rec, estado, mensaje = evaluar_estudiante(
+                nota_medio, nota_fin, asistencia, nota_rec
             )
 
-            evaluacion = evaluar_estudiante(
-                nombre_apellido=form_data["nombre_apellido"],
-                nota_medio_ciclo=nota_medio_ciclo,
-                nota_fin_ciclo=nota_fin_ciclo,
-                puntaje_asistencia=puntaje_asistencia,
-                nota_recuperacion=nota_recuperacion,
-            )
+            conn = get_db()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO estudiantes (
+                        nombre,
+                        nota_medio_ciclo,
+                        nota_fin_ciclo,
+                        asistencia,
+                        promedio_ciclo,
+                        nota_recuperacion,
+                        promedio_recuperacion,
+                        estado,
+                        mensaje
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        nombre,
+                        nota_medio,
+                        nota_fin,
+                        asistencia,
+                        promedio_ciclo,
+                        nota_rec,
+                        promedio_rec,
+                        estado,
+                        mensaje,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
 
-            if evaluacion["requiere_recuperacion"] and nota_recuperacion is None:
-                pendiente_recuperacion = evaluacion
-            else:
-                estudiantes.append(evaluacion)
-                guardar_estudiantes(estudiantes)
-
-                if accion == "agregar_otro":
-                    form_data = {
-                        "nombre_apellido": "",
-                        "nota_medio_ciclo": "",
-                        "nota_fin_ciclo": "",
-                        "puntaje_asistencia": "",
-                        "nota_recuperacion": "",
-                    }
+            return redirect(url_for("index"))
 
         except ValueError as exc:
-            error = str(exc) if str(exc) else "Por favor, ingrese valores numéricos válidos."
+            error = str(exc) if str(exc) else "Revise los valores numéricos ingresados."
+        except Exception as exc:
+            error = f"Error al guardar en Turso: {exc}"
+
+    conn = get_db()
+    try:
+        cursor = conn.execute(
+            """
+            SELECT
+                id,
+                nombre,
+                nota_medio_ciclo,
+                nota_fin_ciclo,
+                asistencia,
+                promedio_ciclo,
+                nota_recuperacion,
+                promedio_recuperacion,
+                estado,
+                mensaje,
+                creado_en
+            FROM estudiantes
+            ORDER BY id DESC
+            """
+        )
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
+
+    estudiantes = [
+        {
+            "id": r[0],
+            "nombre": r[1],
+            "nota_medio_ciclo": r[2],
+            "nota_fin_ciclo": r[3],
+            "asistencia": r[4],
+            "promedio_ciclo": r[5],
+            "nota_recuperacion": r[6],
+            "promedio_recuperacion": r[7],
+            "estado": r[8],
+            "mensaje": r[9],
+            "creado_en": r[10],
+        }
+        for r in rows
+    ]
+
+    total = len(estudiantes)
+    aprobados = sum(1 for e in estudiantes if e["estado"] == "APROBADO")
+    reprobados = sum(1 for e in estudiantes if e["estado"] == "REPROBADO")
+    pendientes = sum(1 for e in estudiantes if e["estado"] == "PENDIENTE")
+
+    resumen = {
+        "total": total,
+        "aprobados": aprobados,
+        "reprobados": reprobados,
+        "pendientes": pendientes,
+    }
 
     return render_template(
         "index.html",
         estudiantes=estudiantes,
-        pendiente_recuperacion=pendiente_recuperacion,
+        resumen=resumen,
         error=error,
-        form_data=form_data,
     )
 
 
 if __name__ == "__main__":
-    puerto = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=puerto)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
